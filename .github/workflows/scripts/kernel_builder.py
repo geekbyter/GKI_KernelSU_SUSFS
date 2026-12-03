@@ -927,14 +927,21 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
             "\t  - Effective on all processes with uid >= 10000.\n"
             "\n"
         )
-        # 插到 KSU_SUSFS_SUS_MAP 之后（最后一个 susfs 子选项）的 endmenu 之前，
-        # 与 susfs 上游 10_enable_susfs_for_ksu.patch 的插入位置一致。
-        anchor = "config KSU_SUSFS_SUS_MAP"
-        idx = content.find(anchor)
+        # 插到 SUSFS 子选项之后的 endmenu 之前。
+        # 多备选锚点（新 SUSFS 仓库的 Kconfig 结构可能不同）。
+        idx = -1
+        for anchor in ["config KSU_SUSFS_SUS_MAP", "config KSU_SUSFS_SUS_KSTAT",
+                       "config KSU_SUSFS_TRY_UMOUNT", "config KSU_SUSFS"]:
+            idx = content.find(anchor)
+            if idx >= 0:
+                break
         if idx < 0:
-            logger.warning("Kconfig 里找不到 config KSU_SUSFS_SUS_MAP，未插入 PRIORITY_UID_FILTER")
-            self.manifest["susfs_priority_uid_filter_kconfig"] = "anchor-missing"
-            return
+            # Fallback: 找最后一个 endmenu
+            idx = content.rfind("endmenu")
+            if idx < 0:
+                logger.warning("Kconfig 里找不到任何锚点，未插入 PRIORITY_UID_FILTER")
+                self.manifest["susfs_priority_uid_filter_kconfig"] = "anchor-missing"
+                return
         # 从 anchor 起找该 config 块的结尾（下一个顶层 config 或 endmenu）
         rest = content[idx:]
         m = re.search(r'\nendmenu\n', rest)
@@ -1065,6 +1072,8 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
              "susfs_parse_priority_app_strings();"),
             ("drivers/kernelsu/supercall/dispatch.c",
              "susfs_set_priority_uid_filter(arg);"),
+            ("drivers/kernelsu/supercall/dispatch.c",
+             "case CMD_SUSFS_SET_PRIORITY_UID_FILTER:"),
         ]
         changed = []
         for rel, call in targets:
@@ -2016,14 +2025,6 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
             self.apply_sukisu_patches()
             self.apply_zram_patches()
             self.apply_task_mmu_fixes()
-            self.configure_kernel()
-            self.configure_kernel_name()
-            self.show_kernel_config()
-            # 配置层追加对该 GKI fragment 拼装无效，直接在源码层补齐：
-            #   assoc_array.h -> struct assoc_array 无条件完整（asm-offsets）
-            #   vdso/Makefile -> 无条件 -include（vdso_prepare）
-            self._fix_assoc_array_header()
-            self._fix_vdso_gettimeofday_include()
             # builtin 分支无条件调用 susfs 的 priority_uid_filter 函数，
             # 但上游没给它 Kconfig 定义 -> 补上，否则编译器报
             # implicit declaration（详见 _ensure_susfs_priority_uid_filter_kconfig）。
@@ -2033,6 +2034,14 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
             self._guard_ksu_priority_uid_filter_calls()
             # susfs.c 里两个 credential helper 的定义在 #ifdef 块外，
             # CONFIG 关闭时变成死代码 -> -Werror=unused-function 编译失败。
+            self.configure_kernel()
+            self.configure_kernel_name()
+            self.show_kernel_config()
+            # 配置层追加对该 GKI fragment 拼装无效，直接在源码层补齐：
+            #   assoc_array.h -> struct assoc_array 无条件完整（asm-offsets）
+            #   vdso/Makefile -> 无条件 -include（vdso_prepare）
+            self._fix_assoc_array_header()
+            self._fix_vdso_gettimeofday_include()
             self._guard_susfs_credential_helpers()
 
             if not self.build_kernel():
