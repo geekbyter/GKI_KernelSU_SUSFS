@@ -1,0 +1,23 @@
+--- a/kernel/selinux/selinux.h
++++ b/kernel/selinux/selinux.h
+@@ -5,8 +5,8 @@
+ #define KSU_COMPAT_USE_SELINUX_STATE
+ #endif
+ 
+-#define KERNEL_SU_DOMAIN "ksu"
+-#define KERNEL_SU_FILE "ksu_file"
++#define KERNEL_SU_DOMAIN "sys_guard"
++#define KERNEL_SU_FILE "sys_guard_file"
+ 
+ #define KERNEL_SU_CONTEXT "u:r:" KERNEL_SU_DOMAIN ":s0"
+ #define KSU_FILE_CONTEXT "u:object_r:" KERNEL_SU_FILE ":s0"
+--- a/kernel/manager/apk_sign.c
++++ b/kernel/manager/apk_sign.c
+@@ -8,6 +8,7 @@
+     const char *sha256;
+ } apk_sign_keys[] = {
+     { 0x35c, "947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef" }, // SukiSU
++    { 0x108, "5b49791b4848794e61d7fd52c9ef76fcab7fbc73f60d7893964f3170954b55d0" }, // Custom Manager (sys_guard)
+     { 0x396, "f415f4ed9435427e1fdf7f1fccd4dbc07b3d6b8751e4dbcec6f19671f427870b" }, // RKSU
+     { 0x033b, "c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6" }, // KSU
+     { 0x381, "52d52d8c8bfbe53dc2b6ff1c613184e2c03013e090fe8905d8e3d5dc2658c2e4" }, // WKSU
