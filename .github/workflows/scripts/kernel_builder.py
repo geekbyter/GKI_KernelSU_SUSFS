@@ -217,14 +217,22 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
         os.environ.setdefault("GIT_TERMINAL_PROMPT", "0")
         os.environ.setdefault("GIT_ASKPASS", "echo")
         os.environ.setdefault("GIT_CONFIG_NOSYSTEM", "1")
-        # Clear GitHub Actions credential helper that injects GITHUB_TOKEN
-        # into ALL git operations (including external repos like susfs4ksu).
-        # GITHUB_TOKEN is only valid for the current repo, so it causes
-        # "Invalid username or token" when cloning external repos.
-        self._run_cmd("git config --global --unset http.https://github.com/.extraheader || true",
-                      check=False)
-        self._run_cmd("git config --global --unset credential.helper || true",
-                      check=False)
+        # Nuclear option: create a clean HOME for git operations so GitHub
+        # Actions' credential helper (http.https://github.com/.extraheader
+        # with GITHUB_TOKEN) cannot be injected into external repo clones.
+        import tempfile
+        self._clean_git_home = tempfile.mkdtemp(prefix="clean-git-home-")
+        os.makedirs(os.path.join(self._clean_git_home, ".config", "git"), exist_ok=True)
+        # Write empty gitconfig
+        with open(os.path.join(self._clean_git_home, ".gitconfig"), "w") as f:
+            f.write("[credential]\n\thelper =\n")
+        self.env["HOME"] = self._clean_git_home
+        self.env["XDG_CONFIG_HOME"] = os.path.join(self._clean_git_home, ".config")
+        self.env["GIT_CONFIG_GLOBAL"] = os.path.join(self._clean_git_home, ".gitconfig")
+        # Also strip GITHUB_TOKEN from env
+        self.env.pop("GITHUB_TOKEN", None)
+        self.shell.env = self.env
+        logger.info(f"Clean git HOME: {self._clean_git_home}")
         self.env["CONFIG"] = self.config.config_name
         self.env["CCACHE_COMPILERCHECK"] = "%compiler% -dumpmachine; %compiler% -dumpversion"
         self.env["CCACHE_NOHASHDIR"] = "true"

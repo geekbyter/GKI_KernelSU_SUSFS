@@ -119,7 +119,7 @@ KSU_REPO_CONFIG = {
 }
 
 # SUSFS 仓库配置（分支由 kernel_branch = gki-{android}-{kernel} 决定）
-SUSFS_REPO_CONFIG = {"repo_url": "https://github.com/ShirkNeko/susfs4ksu.git",
+SUSFS_REPO_CONFIG = {"repo_url": "https://github.com/daksear/susfs4ksu.git",
                      "pin": ""}
 
 # SukiSU Patch 仓库配置（69_hide_stuff.patch / zram / KPM patch）
