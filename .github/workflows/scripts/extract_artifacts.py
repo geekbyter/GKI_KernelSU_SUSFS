@@ -8,6 +8,9 @@ import shutil
 
 def is_release_file(filename: str) -> bool:
     """判断是否为发布文件"""
+    # 依赖版本指纹必须随 Release 发布，供与 manager 版本核对
+    if filename == 'BUILD_MANIFEST.txt':
+        return True
     if not filename.startswith('android'):
         return False
     # android...-boot-gz.img, android...-boot-lz4.img, android...-boot.img, android...-AnyKernel3.zip
@@ -21,11 +24,7 @@ def is_release_file(filename: str) -> bool:
 def process_artifacts(artifacts_dir: str, output_dir: str, build_results_dir: str = None):
     """从 artifact zip 中提取发布文件"""
     os.makedirs(output_dir, exist_ok=True)
-
-    if not os.path.isdir(artifacts_dir):
-        print(f"目录不存在，跳过: {artifacts_dir}")
-        return
-
+    
     for name in os.listdir(artifacts_dir):
         path = os.path.join(artifacts_dir, name)
         
@@ -73,12 +72,9 @@ def process_artifacts(artifacts_dir: str, output_dir: str, build_results_dir: st
                 continue
             try:
                 with open(txt_file, 'r') as f:
-                    lines = [
-                        line.strip() for line in f
-                        if line.strip() and 'build-info-' not in line
-                    ]
-                    if lines:
-                        sha256sums.append('\n'.join(lines))
+                    content = f.read().strip()
+                    if content:
+                        sha256sums.append(content)
             except Exception:
                 pass
         
