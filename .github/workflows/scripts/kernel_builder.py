@@ -217,6 +217,14 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
         os.environ.setdefault("GIT_TERMINAL_PROMPT", "0")
         os.environ.setdefault("GIT_ASKPASS", "echo")
         os.environ.setdefault("GIT_CONFIG_NOSYSTEM", "1")
+        # Clear GitHub Actions credential helper that injects GITHUB_TOKEN
+        # into ALL git operations (including external repos like susfs4ksu).
+        # GITHUB_TOKEN is only valid for the current repo, so it causes
+        # "Invalid username or token" when cloning external repos.
+        self._run_cmd("git config --global --unset http.https://github.com/.extraheader || true",
+                      check=False)
+        self._run_cmd("git config --global --unset credential.helper || true",
+                      check=False)
         self.env["CONFIG"] = self.config.config_name
         self.env["CCACHE_COMPILERCHECK"] = "%compiler% -dumpmachine; %compiler% -dumpversion"
         self.env["CCACHE_NOHASHDIR"] = "true"
