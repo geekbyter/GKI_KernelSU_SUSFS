@@ -200,7 +200,7 @@ jobs:
 
   release:
     needs: [prepare, build]
-    if: ${{ github.event.inputs.make_release == 'true' }}
+    if: ${{ false }}  # Release disabled
     runs-on: ubuntu-latest
     permissions:
       contents: write
