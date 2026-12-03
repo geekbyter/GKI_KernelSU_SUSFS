@@ -213,6 +213,10 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
         self._setup_env()
 
     def _setup_env(self):
+        # Disable git credential prompting (CI has no terminal)
+        os.environ.setdefault("GIT_TERMINAL_PROMPT", "0")
+        os.environ.setdefault("GIT_ASKPASS", "echo")
+        os.environ.setdefault("GIT_CONFIG_NOSYSTEM", "1")
         self.env["CONFIG"] = self.config.config_name
         self.env["CCACHE_COMPILERCHECK"] = "%compiler% -dumpmachine; %compiler% -dumpversion"
         self.env["CCACHE_NOHASHDIR"] = "true"
@@ -252,7 +256,7 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
             ("Kernel Patches", self.kernel_patches_dir, KERNEL_PATCHES_CONFIG['repo_url'], None, ""),
         ]:
             if not repo_dir.exists():
-                cmd = f"git clone {url}"
+                cmd = f"git clone --depth 1 --no-tags {url}"
                 if branch:
                     cmd += f" -b {branch}"
                 logger.info(f"克隆 {name}...")
@@ -264,7 +268,7 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
                 self._chdir(repo_dir)
                 r = self._run_cmd(f"git checkout --detach {pin}", check=False)
                 if r.returncode != 0:
-                    self._run_cmd(f"git fetch --no-tags origin {pin}", check=True)
+                    self._run_cmd(f"git fetch --depth 1 --no-tags origin {pin}", check=True)
                     self._run_cmd("git checkout --detach FETCH_HEAD", check=True)
                 self._chdir(self.workspace)
         self._apply_susfs_commit()
@@ -278,10 +282,10 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
     def clone_toolchain(self):
         logger.info("=== 克隆工具链 ===")
         if not self.toolchain_dir.exists():
-            self._run_cmd(f"git clone {TOOLCHAIN_CONFIG['aosp_mirror']}/kernel/prebuilts/build-tools "
+            self._run_cmd(f"git clone --depth 1 --no-tags {TOOLCHAIN_CONFIG['aosp_mirror']}/kernel/prebuilts/build-tools "
                          f"-b {TOOLCHAIN_CONFIG['build_tools_branch']} --depth 1 {self.toolchain_dir}", check=False)
         if not self.mkbootimg_dir.exists():
-            self._run_cmd(f"git clone {TOOLCHAIN_CONFIG['aosp_mirror']}/platform/system/tools/mkbootimg "
+            self._run_cmd(f"git clone --depth 1 --no-tags {TOOLCHAIN_CONFIG['aosp_mirror']}/platform/system/tools/mkbootimg "
                          f"-b {TOOLCHAIN_CONFIG['mkbootimg_branch']} --depth 1 {self.mkbootimg_dir}", check=False)
         self.env["AVBTOOL"] = str(self.toolchain_dir / "linux-x86/bin/avbtool")
         self.env["MKBOOTIMG"] = str(self.mkbootimg_dir / "mkbootimg.py")
@@ -320,6 +324,7 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
         self._chdir(self.work_dir)
         formatted_branch = self.config.formatted_branch
 
+        os.environ["GIT_TERMINAL_PROMPT"] = "0"
         self._run_cmd(f"$REPO init --depth=1 -u https://android.googlesource.com/kernel/manifest "
                      f"-b common-{formatted_branch} --repo-rev=v2.16", check=False)
 
@@ -412,11 +417,11 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
             self._run_cmd(f"git clone --no-checkout {KSU_REPO_CONFIG['repo_url']} "
                           f"{KSU_REPO_CONFIG['repo_dir']}", check=True)
         self._chdir(ksu_dir)
-        self._run_cmd(f"git fetch --no-tags origin {branch}", check=True)
+        self._run_cmd(f"git fetch --depth 1 --no-tags origin {branch}", check=True)
         if pin:
             r = self._run_cmd(f"git checkout --detach {pin}", check=False)
             if r.returncode != 0:
-                self._run_cmd(f"git fetch --no-tags origin {pin}", check=True)
+                self._run_cmd(f"git fetch --depth 1 --no-tags origin {pin}", check=True)
                 self._run_cmd("git checkout --detach FETCH_HEAD", check=True)
         else:
             self._run_cmd(f"git checkout -B {branch} origin/{branch}", check=True)
@@ -498,8 +503,8 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
             logger.warning("仓库仍是 shallow clone，KSU_VERSION 可能不准确")
         # 显式把 main 取成本地可数 ref，供 kernel/Makefile 的
         # `rev-list --count main` 使用（与官方 manager 同源）。
-        self._run_cmd("git fetch --no-tags origin main:refs/remotes/origin/main", check=False)
-        self._run_cmd("git fetch --no-tags origin main:refs/heads/main", check=False)
+        self._run_cmd("git fetch --depth 1 --no-tags origin main:refs/remotes/origin/main", check=False)
+        self._run_cmd("git fetch --depth 1 --no-tags origin main:refs/heads/main", check=False)
         r = self._run_cmd("git rev-list --count refs/remotes/origin/main",
                           check=False, capture_output=True)
         count = int((r.stdout or "0").strip() or 0) if r.returncode == 0 else 0
