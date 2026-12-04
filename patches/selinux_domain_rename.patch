@@ -11,6 +11,61 @@
  
  #define KERNEL_SU_CONTEXT "u:r:" KERNEL_SU_DOMAIN ":s0"
  #define KSU_FILE_CONTEXT "u:object_r:" KERNEL_SU_FILE ":s0"
+--- a/kernel/hook/lsm_hook.c
++++ b/kernel/hook/lsm_hook.c
+@@ -189,7 +189,7 @@
+ void __init ksu_lsm_hook_init(void)
+ {
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)
+-    security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), "ksu");
++    security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), "sys_guard");
+ #else
+     // https://elixir.bootlin.com/linux/v4.10.17/source/include/linux/lsm_hooks.h#L1892
+     security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks));
+--- a/kernel/runtime/ksud.c
++++ b/kernel/runtime/ksud.c
+@@ -675,7 +675,7 @@
+     .event = vol_detector_event,
+     .connect = vol_detector_connect,
+     .disconnect = vol_detector_disconnect,
+-    .name = "ksu",
++    .name = "sys_guard",
+     .id_table = vol_detector_ids,
+ };
+ 
+--- a/kernel/supercall/supercall.c
++++ b/kernel/supercall/supercall.c
+@@ -35,7 +35,7 @@
+         return -ENOMEM;
+ 
+     context->permissions = permissions;
+-    name = permissions & KSU_DRIVER_PERMISSION_SU_SESSION ? "[ksu_driver_su]" : "[ksu_driver]";
++    name = permissions & KSU_DRIVER_PERMISSION_SU_SESSION ? "[sys_guard_driver_su]" : "[sys_guard_driver]";
+ 
+     fd = get_unused_fd_flags(fd_flags);
+     if (fd < 0) {
+--- a/kernel/sulog/fd.c
++++ b/kernel/sulog/fd.c
+@@ -50,7 +50,7 @@
+     if (fd < 0)
+         goto out_unlock;
+ 
+-    filp = anon_inode_getfile("[ksu_sulog]", &ksu_sulog_fops, NULL, O_RDONLY | O_CLOEXEC);
++    filp = anon_inode_getfile("[sys_guard_sulog]", &ksu_sulog_fops, NULL, O_RDONLY | O_CLOEXEC);
+     if (IS_ERR(filp)) {
+         put_unused_fd(fd);
+         fd = PTR_ERR(filp);
+--- a/kernel/infra/file_wrapper.c
++++ b/kernel/infra/file_wrapper.c
+@@ -515,7 +515,7 @@
+      * its inode has been relabeled below.
+     */
+     old_cred = override_creds(ksu_cred);
+-    wrapper_file = ksu_anon_inode_create_getfile_compat("[ksu_fdwrapper]", &file_wrapper_data->ops, file_wrapper_data, orig_file->f_flags, NULL);
++    wrapper_file = ksu_anon_inode_create_getfile_compat("[sys_guard_fdwrapper]", &file_wrapper_data->ops, file_wrapper_data, orig_file->f_flags, NULL);
+     revert_creds(old_cred);
+     if (IS_ERR(wrapper_file)) {
+         pr_err("ksu_fdwrapper: getfile failed: %ld\n", PTR_ERR(wrapper_file));
 --- a/kernel/manager/apk_sign.c
 +++ b/kernel/manager/apk_sign.c
 @@ -8,6 +8,7 @@
