@@ -1,0 +1,38 @@
+--- a/kernel/feature/selinux_hide.c
++++ b/kernel/feature/selinux_hide.c
+@@ -279,6 +279,23 @@
+ #endif
+ struct page *fake_status = NULL;
+ 
++/*
++ * SUSFS GKI patch (50_add_susfs_in_gki-*.patch) 在
++ * security/selinux/{hooks.c,selinuxfs.c} 里声明并使用
++ *   extern struct selinux_state fake_state;
++ * 但该 patch 只提供声明, 定义在 KernelSU 独立仓库路线的
++ * KernelSU/10_enable_susfs_for_ksu.patch 里, GKI 路线没有,
++ * 所以链接期报 undefined symbol: fake_state。
++ * 这里补上定义; 初始化在 ksu_selinux_hide_enable() 里做,
++ * 因为 SUSFS 只有在 ksu_selinux_hide_running 为真时才会
++ * 走到 &fake_state 这条分支 (见 selinuxfs.c 的
++ *   if (likely(current_uid().val < 10000 || !ksu_selinux_hide_running))
++ *       return sel_write_context(file, buf, size);
++ * ), 而 ksu_selinux_hide_running 置真的前提就是
++ * ksu_selinux_hide_enable() 返回 0。
++ */
++struct selinux_state fake_state;
++
+ void initialize_fake_status()
+ {
+     mutex_lock(&selinux_state.status_lock);
+@@ -345,6 +362,11 @@
+         return -EAGAIN;
+     }
+ 
++    /* 让 fake_state 指向注入前的 policy, 供 SUSFS 的
++     * selinuxfs/hooks 分支使用。rcu_assign_pointer 避免
++     * sparse 对 __rcu 指针直接赋值的告警。 */
++    fake_state.initialized = true;
++    rcu_assign_pointer(fake_state.policy, backup_sepolicy);
+     return 0;
+ }
+ 
