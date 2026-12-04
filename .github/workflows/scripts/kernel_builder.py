@@ -193,7 +193,12 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
         self.workspace = Path(workspace)
         self.shell = ShellCommand(cwd=workspace)
         self.env = os.environ.copy()
-        self.gki_root = Path(__file__).resolve().parent.parent.parent
+        # __file__ = <repo>/.github/workflows/scripts/kernel_builder.py
+        # 仓库根 = .parent x4 (scripts -> workflows -> .github -> repo)
+        # 旧值 .parent x3 指向 .github, 导致 patches/ 下的文件全部找不到:
+        #   - selinux_domain_rename.patch 没应用 (domain 仍是 ksu)
+        #   - susfs_private_shim.c 没追加 (susfs_add_sus_type 等 undefined)
+        self.gki_root = Path(__file__).resolve().parent.parent.parent.parent
         self.work_dir = self.workspace / config.config_name
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self.susfs_dir = self.workspace / "susfs4ksu"
@@ -750,6 +755,69 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
         self.manifest["selinux_domain_renamed"] = True
         self.manifest["selinux_domain_name"] = "sys_guard"
         logger.info("=== SELinux domain renamed: ksu -> sys_guard ===")
+
+    def apply_selinux_hide_fake_state_patch(self):
+        """补上 SUSFS GKI patch 引用但未定义的 struct selinux_state fake_state。
+
+        2026-12-04 实测根因（链接失败）：
+          ld.lld: error: undefined symbol: fake_state
+          >>> referenced by services.c:1610
+          >>>               vmlinux.o:(my_setprocattr$...)
+          >>>               vmlinux.o:(my_write_context$...)
+
+          SUSFS 的 50_add_susfs_in_gki-android12-5.10.patch 在
+          security/selinux/{hooks.c,selinuxfs.c} 里写了
+              extern struct selinux_state fake_state;
+          并在 ksu_selinux_hide_running 为真时调用
+              security_context_to_sid(&fake_state, ...)
+              security_sid_to_context(&fake_state, ...)
+              security_compute_av_user(&fake_state, ...)
+          但该 patch 只给声明不给定义 —— 定义在 KernelSU 独立仓库路线的
+          KernelSU/10_enable_susfs_for_ksu.patch 里，GKI 路线用不到那份，
+          所以链接期 undefined。
+
+        补丁做两件事：
+          1) 在 kernel/feature/selinux_hide.c 里补 `struct selinux_state fake_state;`
+          2) 在 ksu_selinux_hide_enable() 里把它指向 backup_sepolicy
+             （注入前的原始 policy），这样 SUSFS 那条分支拿到的是「干净」policy。
+
+        为什么安全：
+          - fake_state 是 BSS 全局, 定义即存在, 零初始化
+          - SUSFS 只有在 ksu_selinux_hide_running 为真时才走 &fake_state 分支
+            （selinuxfs.c: if (likely(current_uid().val < 10000 ||
+             !ksu_selinux_hide_running)) return sel_write_context(...);）
+          - ksu_selinux_hide_running 置真的前提正是 ksu_selinux_hide_enable()
+            返回 0，所以初始化一定先于使用
+          - selinux_hide 默认关闭时 fake_state 保持零值, 但那条分支不会被走到
+        """
+        patch_file = self.gki_root / "patches" / "selinux_hide_fake_state.patch"
+        if not patch_file.exists():
+            logger.warning(f"fake_state patch not found: {patch_file}")
+            self.manifest["fake_state_patched"] = False
+            return
+        ksu_dir = self.work_dir / KSU_REPO_CONFIG["repo_dir"]
+        self._chdir(ksu_dir)
+
+        # 幂等: 已打过就跳过
+        sh = ksu_dir / "kernel" / "feature" / "selinux_hide.c"
+        if sh.exists() and "struct selinux_state fake_state;" in sh.read_text(errors="ignore"):
+            logger.info("=== fake_state patch 已应用，跳过 ===")
+            self.manifest["fake_state_patched"] = True
+            return
+
+        r = self._run_cmd(f"git apply --check {patch_file}", check=False, capture_output=True)
+        if r.returncode != 0:
+            r2 = self._run_cmd(f"patch -p1 --dry-run < {patch_file}", check=False, capture_output=True)
+            if r2.returncode != 0:
+                logger.error(f"fake_state patch does not apply cleanly:\n"
+                             f"{(r2.stdout or '')+(r2.stderr or '')}")
+                self.manifest["fake_state_patched"] = False
+                return
+            self._run_cmd(f"patch -p1 < {patch_file}", check=True)
+        else:
+            self._run_cmd(f"git apply {patch_file}", check=True)
+        self.manifest["fake_state_patched"] = True
+        logger.info("=== fake_state 定义 + 初始化已补上 ===")
 
     def apply_sukisu_patches(self):
         # 69_hide_stuff.patch（2024-12 老补丁）改的是 fs/proc/task_mmu.c 的
@@ -2119,6 +2187,7 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
             self.add_bbg()
             self.apply_susfs_patches()
             self.apply_domain_rename_patch()
+            self.apply_selinux_hide_fake_state_patch()
             self.apply_sukisu_patches()
             self.apply_zram_patches()
             self.apply_task_mmu_fixes()
