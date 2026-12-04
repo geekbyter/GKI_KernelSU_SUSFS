@@ -721,6 +721,22 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
             return
         ksu_dir = self.work_dir / KSU_REPO_CONFIG["repo_dir"]
         self._chdir(ksu_dir)
+
+        # 幂等保护：先看目标是否已经是改名后的状态。
+        # 已应用过的话 git apply --check 和 patch --dry-run 都会失败，
+        # 旧实现会把「已应用」误判成「打不上」并中止整个构建。
+        selinux_h = ksu_dir / "kernel" / "selinux" / "selinux.h"
+        apk_sign = ksu_dir / "kernel" / "manager" / "apk_sign.c"
+        if selinux_h.exists() and apk_sign.exists():
+            h_txt = selinux_h.read_text(errors="ignore")
+            a_txt = apk_sign.read_text(errors="ignore")
+            if ('KERNEL_SU_DOMAIN "sys_guard"' in h_txt
+                    and "0x108, \"5b49791b4848794e61d7fd52c9ef76fcab7fbc73f60d7893964f3170954b55d0\"" in a_txt):
+                logger.info("=== SELinux domain rename patch 已应用，跳过 ===")
+                self.manifest["selinux_domain_renamed"] = True
+                self.manifest["selinux_domain_name"] = "sys_guard"
+                return
+
         r = self._run_cmd(f"git apply --check {patch_file}", check=False, capture_output=True)
         if r.returncode != 0:
             r2 = self._run_cmd(f"patch -p1 --dry-run < {patch_file}", check=False, capture_output=True)
@@ -917,14 +933,20 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
             logger.info("Kconfig 已有 KSU_SUSFS_PRIORITY_UID_FILTER 定义，跳过")
             self.manifest["susfs_priority_uid_filter_kconfig"] = "already-present"
             return
+        # default n: 新版 SUSFS fork (daksear/iflyabd) 的 fs/susfs.c 和
+        # include/linux/susfs.h 里已经没有 susfs_set_priority_uid_filter() /
+        # susfs_parse_priority_app_strings() 的实现，而 SukiSU builtin 仍无条件
+        # 调用它们。必须默认关闭，让 guard 的 #ifdef 把调用点从编译中移除。
         block = (
             "config KSU_SUSFS_PRIORITY_UID_FILTER\n"
-            "\tbool \"Enable to allow adding user-defined uids that will be hidden from getpriority/setpriority/ioprio_get/ioprio_set syscall\"\n"
+            "\tbool \"Enable priority uid filter (NOT implemented by current SUSFS fork)\"\n"
             "\tdepends on KSU_SUSFS\n"
-            "\tdefault y\n"
+            "\tdefault n\n"
             "\thelp\n"
-            "\t  - Allow hiding user-defined uids from syscalls like getpriority/setpriority/ioprio_get/ioprio_set.\n"
-            "\t  - Effective on all processes with uid >= 10000.\n"
+            "\t  - The current SUSFS fork does not implement\n"
+            "\t    susfs_set_priority_uid_filter() / susfs_parse_priority_app_strings().\n"
+            "\t  - Keep this disabled (default n) so the guarded call sites\n"
+            "\t    in SukiSU are excluded from the build.\n"
             "\n"
         )
         # 插到 SUSFS 子选项之后的 endmenu 之前。
@@ -954,6 +976,84 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
         kconfig.write_text(new_content)
         self.manifest["susfs_priority_uid_filter_kconfig"] = "inserted"
         logger.info("已在 KSU Kconfig 中补上 KSU_SUSFS_PRIORITY_UID_FILTER 定义")
+
+
+    def _provide_susfs_private_shims(self):
+        """为 SukiSU sepolicy.c 需要的两个 SUSFS 私有符号提供 shim。
+
+        2026-12-04 实测根因（编译失败）：
+          SukiSU-Ultra builtin@1cfa5734 的 kernel/selinux/sepolicy.c 在
+          add_type() / add_rule() 里调用两个符号：
+            - susfs_add_sus_type(const char *secctx, u32 type_value)
+            - susfs_add_sus_avd_allowed_by_type(u32, u32, u16, u32)
+          它们是原 ShirkNeko SUSFS 树的私有符号。当前使用的 fork
+          (daksear/susfs4ksu 的 gki-android12-5.10 分支) 的 fs/susfs.c 与
+          include/linux/susfs.h 都不定义它们，调用点又被
+          `#ifdef CONFIG_KSU_SUSFS` 包着且该 CONFIG=y：
+              error: call to undeclared function 'susfs_add_sus_type'
+
+        策略（按需，幂等，避免未来重复定义）：
+          1) 检查 include/linux/susfs.h 是否已声明这两个符号
+             -> 已声明：fork 自己提供了，什么都不做
+          2) 未声明：把 patches/susfs_private_shim.c 追加到 sepolicy.c 末尾
+             （sepolicy.c 被 ksu_main.c 以 #include 方式纳入同一个编译单元，
+               所以追加即可，无需改 Makefile / include 图）
+
+        为什么 shim 是安全的：
+          真正的 SELinux 隐藏由 feature/selinux_hide.c 完成 —— 它保留一份
+          注入前的 backup_sepolicy，并用它服务
+          /sys/fs/selinux/{access,context,status} 与 procattr。
+          这两个符号原本只是「通知 SUSFS」，当前 fork 没有任何代码读它们。
+          shim 只记录数据并恒返回 0：
+            - 不改 policy
+            - 不碰 cred / SELinux domain
+            - 绝不返回失败 -> add_type() / add_rule() 行为与原来完全一致
+          调用点都在 apply_kernelsu_rules() 的 policy 写锁内，串行，无需额外加锁。
+        """
+        sepolicy = self.work_dir / "common" / "drivers" / "kernelsu" / "selinux" / "sepolicy.c"
+        if not sepolicy.exists():
+            logger.warning(f"未找到 {sepolicy}，跳过 SUSFS 私有符号 shim")
+            self.manifest["susfs_private_shims"] = "sepolicy-missing"
+            return
+
+        wanted = ("susfs_add_sus_type", "susfs_add_sus_avd_allowed_by_type")
+
+        # ---- 1) fork 自己提供了吗？ ----
+        fork_provides = []
+        for hdr in ("include/linux/susfs.h", "include/linux/susfs_def.h"):
+            hp = self.work_dir / "common" / hdr
+            if not hp.exists():
+                continue
+            htxt = hp.read_text(errors="ignore")
+            for sym in wanted:
+                if re.search(rf"\b{sym}\s*\(", htxt):
+                    fork_provides.append(f"{hdr}:{sym}")
+        if fork_provides:
+            logger.info(f"SUSFS fork 已提供 {fork_provides}，无需 shim")
+            self.manifest["susfs_private_shims"] = f"fork-provides:{fork_provides}"
+            return
+
+        # ---- 2) 追加 shim ----
+        content = sepolicy.read_text(errors="ignore")
+        if "ksu_susfs_shim_type_tab" in content:
+            logger.info("sepolicy.c 已含 SUSFS 私有符号 shim，跳过")
+            self.manifest["susfs_private_shims"] = "already-present"
+            return
+
+        shim = (self.gki_root / "patches" / "susfs_private_shim.c")
+        if not shim.exists():
+            logger.warning(f"未找到 {shim}，跳过 SUSFS 私有符号 shim")
+            self.manifest["susfs_private_shims"] = "shim-file-missing"
+            return
+
+        shim_text = shim.read_text(errors="ignore")
+        if not content.endswith("\n"):
+            content += "\n"
+        sepolicy.write_text(content + "\n" + shim_text)
+
+        self.manifest["susfs_private_shims"] = f"appended:{list(wanted)}"
+        logger.info(f"已向 sepolicy.c 追加 SUSFS 私有符号 shim: {list(wanted)}")
+
 
     def _guard_susfs_credential_helpers(self):
         """把 susfs.c 里两个 credential helper 的定义也用同一个 CONFIG 门控。
@@ -2025,6 +2125,7 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
             # builtin 分支无条件调用 susfs 的 priority_uid_filter 函数，
             # 但上游没给它 Kconfig 定义 -> 补上，否则编译器报
             # implicit declaration（详见 _ensure_susfs_priority_uid_filter_kconfig）。
+            self._provide_susfs_private_shims()
             self._ensure_susfs_priority_uid_filter_kconfig()
             # KSU 侧的调用点也要用同一个 CONFIG 门控，否则 CONFIG=n 时会
             # 因为声明不可见而编译失败（见 _guard_ksu_priority_uid_filter_calls）。
