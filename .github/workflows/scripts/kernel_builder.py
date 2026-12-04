@@ -1044,74 +1044,71 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=n
         logger.info("已把 susfs.c 的 credential helpers 包进 CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER")
 
     def _guard_ksu_priority_uid_filter_calls(self):
-        """把 KSU 侧对 susfs priority_uid_filter 的调用点也用 CONFIG 门控。
+        """把 KSU 侧对 susfs priority_uid_filter 的调用点用 CONFIG 门控。
 
-        2026-11-09 实测发现的上游缺口（与 WildKernels 的处理一致）：
-          SukiSU-Ultra builtin 分支在提交 a864d15a 里**无条件**调用了
-          susfs_parse_priority_app_strings()（kernel/manager/pkg_observer.c）
-          和 susfs_set_priority_uid_filter()（kernel/supercall/dispatch.c），
-          但这两个函数在 susfs 侧被
-              #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
-          包着。于是：
-            - CONFIG 打开  -> 特性生效，但 susfs 会在 kthread 上下文
-                              commit_creds() 并切 SELinux 域到 u:r:ksu:s0，
-                              而 pkg_observer 的调用没有 CONFIG 门控，
-                              在 early boot 阶段有 oops 风险；
-            - CONFIG 关闭  -> susfs.h 里的声明不可见，
-                              编译报 implicit declaration（我们最初撞到的）。
-
-          正确做法（也是 WildKernels susfs_guard_priority_helpers.py 的思路）：
-          把 **调用点** 也放进同一个 #ifdef，两边一致地开/关。
-          这样 CONFIG=n 时整个特性从编译中消失，行为与 WildKernels 一致；
-          CONFIG=y 时功能完整可用。
-
-          幂等：已加过门控则跳过。
+        参照 dispatch.c 里其他 SUSFS case 的写法 (如 CMD_SUSFS_ADD_SUS_MAP):
+        把 case + 调用 + return 整块包进 #ifdef，而不是只包单行。
+        这样 CONFIG=n 时整个 case 块从编译中消失。
         """
         targets = [
+            # (文件, 起始行包含, 结束行包含, CONFIG名)
             ("drivers/kernelsu/manager/pkg_observer.c",
-             "susfs_parse_priority_app_strings();"),
+             "susfs_parse_priority_app_strings();",
+             "susfs_parse_priority_app_strings();",
+             "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER"),
             ("drivers/kernelsu/supercall/dispatch.c",
-             "susfs_set_priority_uid_filter(arg);"),
-            ("drivers/kernelsu/supercall/dispatch.c",
-             "case CMD_SUSFS_SET_PRIORITY_UID_FILTER:"),
+             "case CMD_SUSFS_SET_PRIORITY_UID_FILTER:",
+             "return 0;",
+             "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER"),
         ]
         changed = []
-        for rel, call in targets:
+        for rel, start_pat, end_pat, config in targets:
             f = self.work_dir / "common" / rel
             if not f.exists():
                 logger.warning(f"未找到 {rel}，跳过 priority_uid_filter 调用门控")
                 continue
             content = f.read_text(errors="ignore")
-            if call not in content:
-                continue
-            # 已经门控过？（前一行是 #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER）
             lines_c = content.split("\n")
-            done = False
+
+            # 处理所有匹配 (pkg_observer.c 里有 2 处调用)
+            # 从后往前处理, 避免插入后行号偏移
+            matches = []
             for i, l in enumerate(lines_c):
-                if l.strip() == call.strip():
-                    prev = lines_c[i - 1].strip() if i > 0 else ""
-                    if prev.startswith("#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER"):
-                        done = True
-                    break
-            if done:
+                if start_pat in l:
+                    # 检查是否已门控
+                    if i > 0 and config in lines_c[i-1]:
+                        continue
+                    # 找 end_pat (从 start 开始, 最多往后 5 行)
+                    end_i = i
+                    for j in range(i, min(i+5, len(lines_c))):
+                        if end_pat in lines_c[j]:
+                            end_i = j
+                            break
+                    matches.append((i, end_i))
+
+            if not matches:
+                logger.info(f"{rel}: {start_pat.strip()[:40]} 已门控或未找到，跳过")
                 continue
-            out = []
-            for l in lines_c:
-                if l.strip() == call.strip():
-                    indent = l[:len(l) - len(l.lstrip())]
-                    out.append(f"{indent}#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER")
-                    out.append(l)
-                    out.append(f"{indent}#endif // #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER")
-                else:
-                    out.append(l)
+
+            # 从后往前插入 (避免行号偏移)
+            # #ifdef/#endif 顶格, 和 dispatch.c 里其它 SUSFS case 的风格一致
+            out = list(lines_c)
+            for start_idx, end_idx in reversed(matches):
+                block = out[start_idx:end_idx+1]
+                out[start_idx:end_idx+1] = (
+                    [f"#ifdef {config}"] + block +
+                    [f"#endif // #ifdef {config}"]
+                )
+                changed.append(f"{rel}:{start_idx+1}")
+
             f.write_text("\n".join(out))
-            changed.append(rel)
+            logger.info(f"已门控 {rel}: {len(matches)} 处 wrapped in #{config}")
+
         if changed:
             self.manifest["ksu_priority_uid_filter_calls_guarded"] = changed
-            logger.info(f"已给 KSU 侧的 priority_uid_filter 调用加 CONFIG 门控: {changed}")
         else:
-            self.manifest["ksu_priority_uid_filter_calls_guarded"] = "already-guarded-or-absent"
-            logger.info("KSU 侧 priority_uid_filter 调用门控：无需改动")
+            self.manifest["ksu_priority_uid_filter_calls_guarded"] = "already-guarded-or-missing"
+
 
     def _fix_assoc_array_header(self):
         """让 struct assoc_array 无条件完整，根治 asm-offsets 的 incomplete type。
